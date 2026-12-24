@@ -391,9 +391,9 @@ CLARIFY_LIMIT = {
     "hinglish": "मैंने आपके questions note कर लिए हैं, जिन बातों का answer मैं नहीं दे सका, उन पर hiring team बाद में बात कर सकती है।",
 }
 READINESS_ASK = {
-    "en": "Is everything clear, and are you ready to begin the interview?",
-    "hi": "क्या सब कुछ स्पष्ट है, और क्या आप इंटरव्यू शुरू करने के लिए तैयार हैं?",
-    "hinglish": "क्या सब कुछ clear है, और क्या आप interview शुरू करने के लिए ready हैं?",
+    "en": "Can we begin?",
+    "hi": "क्या हम शुरू करें?",
+    "hinglish": "क्या हम शुरू करें?",
 }
 READINESS_NOT_READY = {
     "en": "No problem. Do you need a moment, or is there something else you'd like to ask before we begin?",
@@ -470,6 +470,39 @@ def introduction(language: str | None, name: str = "", role: str = "", interview
         text += _INTRO_EXPERIENCE[lang].format(value=_clean(facts["experience"], 30))
     text += (_INTRO_PLAN_WITH_CV if facts else _INTRO_PLAN_NO_CV)[lang]
     return text + CLARIFY_ASK[lang]
+
+
+_QUICK_INTRO = {
+    "en": "Hi{name_part}, I'm {interviewer}, and today I'll be conducting your interview{role_part}{company_part}. Can we begin?",
+    "hi": "नमस्ते{name_part}, मैं {interviewer} हूँ, और आज मैं आपका इंटरव्यू{role_part}{company_part} लूँगा। क्या हम शुरू करें?",
+    "hinglish": "Hi{name_part}, मैं {interviewer} हूँ, और आज मैं आपका interview{role_part}{company_part} लूँगा। क्या हम शुरू करें?",
+}
+_QUICK_ROLE = {"en": " for the {role} position", "hi": " ({role} रोल के लिए)", "hinglish": " ({role} role के लिए)"}
+_QUICK_COMPANY = {"en": " at {company}", "hi": " {company} में", "hinglish": " {company} में"}
+
+
+def quick_introduction(language: str | None, name: str = "", role: str = "", interviewer: str = "Aarav", company: str = "") -> str:
+    """The whole opening in one breath: who is speaking, what for, and whether to begin. Nothing about the CV, the plan
+    or the format - the candidate can still ask, and is answered."""
+    lang = _lang(language)
+    name, role, company = _clean(name, 60), _clean(role, 60), _clean(company, 60)
+    return _QUICK_INTRO[lang].format(
+        name_part=f" {name}" if name else "", interviewer=_clean(interviewer, 30) or "Aarav",
+        role_part=_QUICK_ROLE[lang].format(role=role) if role else "",
+        company_part=_QUICK_COMPANY[lang].format(company=company) if company else "")
+
+
+# Short, fixed acknowledgements before the next question (used instead of a model-written lead-in).
+ACKNOWLEDGEMENTS = {
+    "en": ("Thanks.", "Got it.", "Okay.", "Alright.", "Understood.", "Thank you."),
+    "hi": ("ठीक है।", "धन्यवाद।", "समझ गया।", "अच्छा।"),
+    "hinglish": ("Okay।", "Thanks।", "समझ गया।", "Alright।"),
+}
+
+
+def acknowledgement(language: str | None, turn_number: int = 0) -> str:
+    options = ACKNOWLEDGEMENTS.get(_lang(language))
+    return options[turn_number % len(options)] if options else ""      # other languages: no fixed beat, the question follows directly
 
 
 def greeting(language: str | None, name: str = "", role: str = "", interviewer: str = "Aarav") -> str:

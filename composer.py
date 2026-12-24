@@ -17,6 +17,7 @@ import time
 from dataclasses import dataclass, field
 
 from languages import LANGUAGE_CONFIGS, PLAIN_LANGUAGE_INSTRUCTIONS, normalize_language
+from config import LEADIN_LLM
 from llm_provider import LLMError, get_provider, role_model
 from output_guard import (
     keep_only_questions_and_attributions, valid_lead_in, violations, word_count,
@@ -357,7 +358,7 @@ class Composer:
             lead_in = ""
             attempts = 0
             reason = ""
-            if req.mentioned_concepts:  # nothing grounded to refer to -> no lead-in, no LLM call
+            if req.mentioned_concepts and LEADIN_LLM:  # nothing grounded to refer to (or the model-written lead-in is off) -> no lead-in, no LLM call
                 attempts = 1
                 payload = {"ACTION": "NEXT_QUESTION", "ROLE": req.role or "unspecified",
                            "MENTIONED_CONCEPTS": req.mentioned_concepts}

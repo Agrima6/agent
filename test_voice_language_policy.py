@@ -263,8 +263,8 @@ def test_concepts_in_arabic_script_are_never_quoted_back_to_the_candidate():
 
 
 # ======================================================================= pause matrix (configuration level, NOT audio)
-@pytest.mark.parametrize("pause_s,committed_by_detector", [(1, False), (2, False), (5, False), (10, True)])
-def test_thinking_pauses_up_to_five_seconds_are_not_committed_and_ten_seconds_is_by_design(pause_s, committed_by_detector):
+@pytest.mark.parametrize("pause_s,committed_by_detector", [(0.5, False), (1, False), (2, False), (3, False), (5, True), (10, True)])
+def test_thinking_pauses_up_to_three_seconds_are_not_committed_and_five_seconds_is_by_design(pause_s, committed_by_detector):
     """The detector commits after `min_delay` of silence when the end-of-turn model believes the sentence is complete,
     and after `max_delay` at the latest. A pause shorter than min_delay can never end the turn; one shorter than
     max_delay can end it only if the model calls the sentence finished. This pins the configured numbers, not the
