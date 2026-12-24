@@ -120,7 +120,10 @@ class OpenAICompatibleProvider:
 # judge decides follow-up routing (accuracy matters) while the composer only phrases one sentence
 # (speed matters: gpt-oss-20b 0.53s vs gpt-oss-120b 0.83s, equal quality on this task). Splitting them
 # also spreads token usage across two rate-limit buckets. Override with JUDGE_MODEL / COMPOSER_MODEL.
-_ROLE_DEFAULTS = {"groq": {"composer": "openai/gpt-oss-20b"}}
+# The judge also defaults to gpt-oss-20b: live runs of the real judge prompt (INTERVIEW_SMOOTHNESS_AUDIT.md) showed the 120b model
+# taking 1.1-3.8 s per answer against 0.9-1.5 s, with identical verdicts on all golden scenarios (including the confidently wrong
+# answer that the 20b model mislabelled in an earlier comparison). JUDGE_MODEL=openai/gpt-oss-120b restores the larger one.
+_ROLE_DEFAULTS = {"groq": {"composer": "openai/gpt-oss-20b", "judge": "openai/gpt-oss-20b"}}
 
 
 def role_model(role: str) -> str | None:

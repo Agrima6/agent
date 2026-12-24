@@ -37,7 +37,10 @@ QUICK_OPENING = os.getenv("QUICK_OPENING", "true").lower() not in ("false", "0",
 # a short fixed acknowledgement is used instead. LEADIN_LLM=true brings the model-written one back.
 LEADIN_LLM = os.getenv("LEADIN_LLM", "false").lower() in ("true", "1", "yes", "on")
 # Speech recognition: groq (Whisper, batch - the default) or elevenlabs (Scribe v2 Realtime, streaming partial words).
-STT_PROVIDER = os.getenv("STT_PROVIDER", "groq").lower()
+# Default: Scribe when an ElevenLabs key is configured (live: final transcript ~0.4-0.6 s after speech ends vs 1.2-2.2 s for Whisper),
+# otherwise Whisper. STT_PROVIDER=groq forces Whisper.
+STT_PROVIDER = os.getenv("STT_PROVIDER") or ("elevenlabs" if ELEVENLABS_API_KEY else "groq")
+STT_PROVIDER = STT_PROVIDER.lower()
 ELEVENLABS_STT_MODEL = os.getenv("ELEVENLABS_STT_MODEL", "scribe_v2_realtime")
 AUTO_LANGUAGE = os.getenv("AUTO_LANGUAGE", "true").lower() not in ("false", "0", "no", "off")
 DEFAULT_VOICE_PROVIDER = os.getenv("DEFAULT_VOICE_PROVIDER", "").lower()
