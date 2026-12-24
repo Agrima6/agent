@@ -37,3 +37,15 @@ def hermetic_personalised_questions(monkeypatch):
     def unavailable(*args, **kwargs):
         raise RuntimeError("no LLM in tests")
     monkeypatch.setattr(planner, "generate_personalized_questions", unavailable)
+
+
+@pytest.fixture(autouse=True)
+def classic_flow_unless_testing_the_quick_one(request, monkeypatch):
+    """The long opening (introduction, doubts, readiness, environment check) and the model-written lead-in are kept behind
+    QUICK_OPENING=false / LEADIN_LLM=true and are what most of the suite exercises. test_quick_opening.py runs the defaults."""
+    import composer
+    import conductor
+    if request.module.__name__ == "test_quick_opening":
+        return
+    monkeypatch.setattr(conductor, "QUICK_OPENING", False)
+    monkeypatch.setattr(composer, "LEADIN_LLM", True)

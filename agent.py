@@ -31,7 +31,7 @@ from livekit.plugins import silero
 from conductor import InterviewConductor, Speech
 from config import (AGENT_NAME, AGENT_SERVICE_KEY, API_BASE_URL, ELEVENLABS_API_KEY, ELEVENLABS_MODEL, ELEVENLABS_PRONUNCIATION_DICTIONARY_ID,
                     ELEVENLABS_PRONUNCIATION_VERSION_ID, ELEVENLABS_STABILITY, ELEVENLABS_VOICE_ID, ELEVENLABS_VOICE_ID_FEMALE,
-                    ELEVENLABS_VOICE_ID_MALE, GROQ_API_KEY, AUTO_LANGUAGE,
+                    ELEVENLABS_VOICE_ID_MALE, ELEVENLABS_STT_MODEL, GROQ_API_KEY, AUTO_LANGUAGE, STT_PROVIDER,
                     OPENAI_API_KEY, SARVAM_API_KEY, TTS_PROVIDER, TTS_VOICE, VOICE_PROVIDER_FALLBACK)
 from edge_tts_plugin import EdgeTTS
 from language_policy import STT_VOCABULARY_HINT, clean_transcript, noise_reason
@@ -77,20 +77,25 @@ def _float_env(name: str, default: float) -> float:
 # Both are adjustable per deployment: TURN_MIN_DELAY_S / TURN_MAX_DELAY_S. Lower them for snappier replies, raise them
 # for slower, more reflective speakers. The candidate can always end their answer at once with "Done speaking".
 USER_AWAY_TIMEOUT_S = _float_env("USER_AWAY_TIMEOUT_S", 25.0)
-TURN_MIN_DELAY_S = _float_env("TURN_MIN_DELAY_S", 2.0)
-TURN_MAX_DELAY_S = _float_env("TURN_MAX_DELAY_S", 6.0)
+# 0.7 s / 4.0 s: the reply starts about a second and a half sooner than the old 2.0 s / 6.0 s, and the on-device end-of-turn model
+# still keeps the turn open (up to max_delay) when the sentence is clearly unfinished, so a thinking pause is not cut off.
+TURN_MIN_DELAY_S = _float_env("TURN_MIN_DELAY_S", 0.7)
+TURN_MAX_DELAY_S = _float_env("TURN_MAX_DELAY_S", 4.0)
 
 TURN_HANDLING = {
     "endpointing": {"min_delay": TURN_MIN_DELAY_S, "max_delay": max(TURN_MAX_DELAY_S, TURN_MIN_DELAY_S)},
     # Noise and side conversations must not cut the interviewer off: an interruption needs about a second of real speech
     # (two words or more), and a cut-off that turns out to be noise lets the interviewer carry on.
-    "interruption": {"enabled": True, "min_duration": _float_env("INTERRUPT_MIN_DURATION_S", 1.0), "min_words": 2,
+    # min_words counts words of the live transcript. A batch recogniser (Groq Whisper) produces no words until the candidate's
+    # speech ends, so with min_words > 0 they could not interrupt at all while still talking: make_turn_handling() therefore sets
+    # min_words to 0 for batch STT (speech duration alone decides) and to 1 for a streaming one.
+    "interruption": {"enabled": True, "min_duration": _float_env("INTERRUPT_MIN_DURATION_S", 0.6), "min_words": 0,
                      "resume_false_interruption": True, "false_interruption_timeout": 2.0},
     "preemptive_generation": {"enabled": False},
 }
 
 
-def make_turn_handling() -> dict:
+def make_turn_handling(streaming_stt: bool = False) -> dict:
     """TURN_HANDLING plus an EXPLICIT end-of-turn detector.
 
     Left unset, LiveKit picks one by run mode: `agent.py dev` uses LiveKit's CLOUD detector, and every
@@ -106,6 +111,7 @@ def make_turn_handling() -> dict:
     """
     mode = (os.getenv("TURN_DETECTOR") or "local").strip().lower()
     handling = dict(TURN_HANDLING)
+    handling["interruption"] = {**TURN_HANDLING["interruption"], "min_words": 1 if streaming_stt else 0}
     if mode == "vad":
         handling["turn_detection"] = "vad"
     elif mode == "cloud":
@@ -118,7 +124,7 @@ def make_turn_handling() -> dict:
 class InterviewerAgent(Agent):
     def __init__(self, runner: InterviewRunner, *, language: str, role: str, experience_level: str,
                  plain_language: bool, spoken_role: str = "", interviewer_name: str = "Aarav", publish=None, candidate_ready=None,
-                 on_language_change=None, auto_language: bool = False, supported_languages=None):
+                 on_language_change=None, auto_language: bool = False, supported_languages=None, company: str = ""):
         super().__init__(instructions=_AGENT_DESCRIPTION)
         self.runner = runner
         self._publish = publish   # async (sender, text) -> None: live transcript to the candidate's screen
@@ -132,7 +138,7 @@ class InterviewerAgent(Agent):
         self.conductor = InterviewConductor(
             runner, self._speak, language=language, role=role, spoken_role=spoken_role, experience_level=experience_level,
             plain_language=plain_language, interviewer_name=interviewer_name, on_language_change=on_language_change,
-            auto_language=auto_language, supported_languages=supported_languages)
+            auto_language=auto_language, supported_languages=supported_languages, company=company)
 
     async def on_enter(self):
         if self._candidate_ready is not None:
@@ -231,6 +237,23 @@ def stt_options_for(language: str, auto_language: bool) -> dict:
     if language != "en":
         return {"language": LANGUAGE_CONFIGS[normalize_language(language)]["stt_language"], "detect_language": False}
     return {"language": "en", "detect_language": bool(auto_language)}
+
+
+def build_stt(language: str):
+    """(speech recogniser, is_streaming). Groq Whisper is the default and works on whole utterances; ElevenLabs Scribe v2
+    Realtime (STT_PROVIDER=elevenlabs) streams partial words, so barge-in and end-of-turn can react while the candidate is
+    still talking. Without an ElevenLabs key the choice quietly stays on Whisper."""
+    if STT_PROVIDER == "elevenlabs" and ELEVENLABS_API_KEY:
+        return lk_elevenlabs.STT(api_key=ELEVENLABS_API_KEY, model=ELEVENLABS_STT_MODEL, tag_audio_events=False,
+                                 keyterms=list(STT_KEYTERMS)), True
+    if STT_PROVIDER == "elevenlabs":
+        logger.warning("STT_PROVIDER=elevenlabs but ELEVENLABS_API_KEY is not set - using Groq Whisper")
+    return lk_groq.STT(model="whisper-large-v3-turbo", api_key=GROQ_API_KEY, prompt=STT_VOCABULARY_HINT,
+                       **stt_options_for(language, AUTO_LANGUAGE)), False
+
+
+# Words Scribe should spell correctly (it takes a list, Whisper takes a prompt sentence).
+STT_KEYTERMS = ("WorkmateIQ", "Hinglish", "Hindi", "English", "SQL", "API", "Python", "JavaScript", "React", "Node.js")
 
 
 def is_candidate_identity(identity: str) -> bool:
@@ -373,8 +396,7 @@ async def entrypoint(ctx: JobContext):
         # candidate who starts speaking Hindi is heard as Hindi (a recogniser locked to English turns Hindi into English-
         # sounding nonsense). The conductor then follows the language they speak. AUTO_LANGUAGE=false restores one fixed
         # language per interview.
-        stt_engine = lk_groq.STT(model="whisper-large-v3-turbo", api_key=GROQ_API_KEY, prompt=STT_VOCABULARY_HINT,
-                                 **stt_options_for(language, AUTO_LANGUAGE))
+        stt_engine, streaming_stt = build_stt(language)
         current_voice = voice
 
         async def apply_language(new_language: str) -> None:
@@ -382,7 +404,8 @@ async def entrypoint(ctx: JobContext):
             SPEAKS (voice), for the rest of this session. Writing and what is saved are handled by the conductor."""
             nonlocal current_voice
             cfg = LANGUAGE_CONFIGS[normalize_language(new_language)]
-            stt_engine.update_options(**stt_options_for(normalize_language(new_language), AUTO_LANGUAGE))
+            if not streaming_stt:     # Scribe detects the language itself; only Whisper is told which one to expect
+                stt_engine.update_options(**stt_options_for(normalize_language(new_language), AUTO_LANGUAGE))
             current_voice = resolve_voice(new_language, voice_prefs.get("gender"), voice_prefs.get("speaker"),
                                           voice_prefs.get("pace"), provider=voice_provider)
             if voice_provider == "elevenlabs" and ELEVENLABS_MODEL in ELEVENLABS_LANGUAGE_CODE_MODELS \
@@ -399,7 +422,7 @@ async def entrypoint(ctx: JobContext):
             vad=ctx.proc.userdata["vad"],
             stt=stt_engine,
             tts=tts_engine,
-            turn_handling=make_turn_handling(),
+            turn_handling=make_turn_handling(streaming_stt),
             # How long the candidate may say nothing before LiveKit reports them "away" (then the interviewer nudges
             # once, gently). Long enough not to interrupt someone thinking through a hard question.
             user_away_timeout=USER_AWAY_TIMEOUT_S,
@@ -483,7 +506,7 @@ async def entrypoint(ctx: JobContext):
                                        interviewer_name=INTERVIEWER_NAMES.get(voice.gender, "Aarav"),
                                        publish=publish_transcript, candidate_ready=wait_for_candidate,
                                        on_language_change=apply_language, auto_language=AUTO_LANGUAGE,
-                                       supported_languages=spoken_languages)
+                                       supported_languages=spoken_languages, company=data.get("company_name") or "")
 
         def on_participant_connected(participant) -> None:
             if participant.kind != rtc.ParticipantKind.PARTICIPANT_KIND_STANDARD:

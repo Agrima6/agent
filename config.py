@@ -30,6 +30,15 @@ SARVAM_API_KEY = os.getenv("SARVAM_API_KEY", "")
 # DEFAULT_VOICE_PROVIDER (else TTS_PROVIDER when it is one of the two, else sarvam) is only the initial value.
 # Follow the candidate's spoken language automatically (speech recognition auto-detects, and the interview switches to Hindi /
 # Hinglish / English when they clearly do). Set AUTO_LANGUAGE=false to go back to one fixed language per interview.
+# A short opening ("Hi <name>, I'm <interviewer>, I'll be conducting your <role> interview at <company>. Can we begin?") and
+# straight to the questions. QUICK_OPENING=false restores the long introduction, doubts round and spoken environment check.
+QUICK_OPENING = os.getenv("QUICK_OPENING", "true").lower() not in ("false", "0", "no", "off")
+# The model-written one-sentence lead-in before each next question costs an extra LLM call (~0.6 s) every turn. Off by default:
+# a short fixed acknowledgement is used instead. LEADIN_LLM=true brings the model-written one back.
+LEADIN_LLM = os.getenv("LEADIN_LLM", "false").lower() in ("true", "1", "yes", "on")
+# Speech recognition: groq (Whisper, batch - the default) or elevenlabs (Scribe v2 Realtime, streaming partial words).
+STT_PROVIDER = os.getenv("STT_PROVIDER", "groq").lower()
+ELEVENLABS_STT_MODEL = os.getenv("ELEVENLABS_STT_MODEL", "scribe_v2_realtime")
 AUTO_LANGUAGE = os.getenv("AUTO_LANGUAGE", "true").lower() not in ("false", "0", "no", "off")
 DEFAULT_VOICE_PROVIDER = os.getenv("DEFAULT_VOICE_PROVIDER", "").lower()
 ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "")        # empty = the plugin's default voice

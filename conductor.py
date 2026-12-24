@@ -44,6 +44,7 @@ from languages import normalize_language
 from policy import Action, Evaluation, decide_action, judge_answer, restricted_intent_from_judge
 from runner import InterviewRunner, question_topic
 
+from config import QUICK_OPENING
 import turn_trace
 from turn_state import TurnPhase, TurnStateMachine
 
@@ -117,8 +118,9 @@ class InterviewConductor:
                  language: str = "en", role: str = "", experience_level: str = "",
                  plain_language: bool = False, composer: Composer | None = None,
                  judge: Callable = judge_answer, interviewer_name: str = "Aarav", on_language_change=None,
-                 auto_language: bool = False, supported_languages=None, spoken_role: str = ""):
+                 auto_language: bool = False, supported_languages=None, spoken_role: str = "", company: str = ""):
         self.runner = runner
+        self.company = company
         # Languages the configured voice can actually speak (None = all). A switch - requested or followed - to
         # anything else is refused rather than attempted with a voice that cannot pronounce it.
         self.supported_languages = frozenset(supported_languages) if supported_languages else None
@@ -193,6 +195,16 @@ class InterviewConductor:
                 r.persist_progress_nowait("greeting")
                 return await self._say(Speech(refusals.greeting(self.language, r.candidate_name, self.spoken_role, self.interviewer_name),
                                               "GREETING", PREFLIGHT_QUESTION_ID))
+            if QUICK_OPENING:
+                # One short line - who I am, what the interview is for, "can we begin?" - and the readiness stage waits for the yes.
+                r.set_stage(flow.INTRODUCTION)
+                r.persist_progress_nowait("introduction")
+                self._event("stage", stage=flow.INTRODUCTION, quick=True)
+                await self._say(Speech(refusals.quick_introduction(self.language, r.candidate_name, self.spoken_role,
+                                                                   self.interviewer_name, self.company), "GREETING", PREFLIGHT_QUESTION_ID))
+                r.set_stage(flow.READINESS)
+                r.persist_progress_nowait("readiness_confirmation")
+                return
             # Stage 1: the personalised introduction, which ends with the clarification question (stage 2 begins).
             r.set_stage(flow.INTRODUCTION)
             r.persist_progress_nowait("introduction")
@@ -583,7 +595,9 @@ class InterviewConductor:
             # In the opening there is no question yet: repeat what is being waited on (the introduction if nothing was
             # answered yet, otherwise the pending doubt / readiness / environment prompt).
             if r.stage in (flow.INTRODUCTION, flow.CLARIFICATION) and r.clarifications == 0:
-                spoken = refusals.introduction(self.language, r.candidate_name, self.spoken_role, self.interviewer_name, r.candidate_facts)
+                spoken = (refusals.quick_introduction(self.language, r.candidate_name, self.spoken_role, self.interviewer_name, self.company)
+                          if QUICK_OPENING else
+                          refusals.introduction(self.language, r.candidate_name, self.spoken_role, self.interviewer_name, r.candidate_facts))
             else:
                 spoken = self._stage_prompt()
             if intent == Intent.LANGUAGE_REQUEST:
@@ -909,10 +923,15 @@ class InterviewConductor:
             return await self._finish()
         # Leaving the resume-question block: the existing environment check comes next, before any main question.
         if r.stage == flow.RESUME_QUESTIONS and not r.is_opening_index(r.idx) and r.env_resolved is None:
-            self._enter_stage(flow.ENVIRONMENT_CHECK)
-            return await self._say_preflight(f"{prefix} {refusals.ENV_ASK[self.language]}".strip(), "SMALL_TALK")
+            if QUICK_OPENING:
+                self._enter_stage(flow.MAIN_INTERVIEW)        # no spoken environment check: straight to the main questions
+            else:
+                self._enter_stage(flow.ENVIRONMENT_CHECK)
+                return await self._say_preflight(f"{prefix} {refusals.ENV_ASK[self.language]}".strip(), "SMALL_TALK")
         if r.stage == flow.RESUME_QUESTIONS and r.idx > (1 if r.questions and r.questions[0].get("type") == "introduction" else 0):
             prefix = prefix or refusals.RESUME_NEXT[self.language]
+        if not prefix and not force and QUICK_OPENING and r.stage == flow.MAIN_INTERVIEW:
+            prefix = refusals.acknowledgement(self.language, self.turns.turn_number)      # a short human beat instead of a model call
         composed = await self._compose(ComposeRequest(
             action=Action.NEXT_QUESTION, question=previous or nq, next_question=nq, mentioned_concepts=mentioned,
             language=self.language, role=self.role, experience_level=self.experience_level,
