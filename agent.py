@@ -20,6 +20,9 @@ from collections import deque
 
 import httpx
 from livekit import rtc
+from livekit.agents import room_io
+from livekit.agents.language import LanguageCode
+from livekit.agents.types import NOT_GIVEN
 from livekit.agents import (
     Agent, AgentSession, ChatContext, ChatMessage, JobContext, StopResponse, WorkerOptions, cli, inference, tts,
 )
@@ -31,7 +34,7 @@ from livekit.plugins import silero
 from conductor import InterviewConductor, Speech
 from config import (AGENT_NAME, AGENT_SERVICE_KEY, API_BASE_URL, ELEVENLABS_API_KEY, ELEVENLABS_MODEL, ELEVENLABS_PRONUNCIATION_DICTIONARY_ID,
                     ELEVENLABS_PRONUNCIATION_VERSION_ID, ELEVENLABS_STABILITY, ELEVENLABS_VOICE_ID, ELEVENLABS_VOICE_ID_FEMALE,
-                    ELEVENLABS_VOICE_ID_MALE, ELEVENLABS_STT_MODEL, GROQ_API_KEY, AUTO_LANGUAGE, STT_PROVIDER,
+                    ELEVENLABS_VOICE_ID_MALE, ELEVENLABS_STT_MODEL, GROQ_API_KEY, AUTO_LANGUAGE, STT_PROVIDER, NOISE_CANCELLATION,
                     OPENAI_API_KEY, SARVAM_API_KEY, TTS_PROVIDER, TTS_VOICE, VOICE_PROVIDER_FALLBACK)
 from edge_tts_plugin import EdgeTTS
 from language_policy import STT_VOCABULARY_HINT, clean_transcript, noise_reason
@@ -249,10 +252,13 @@ def build_stt(language: str):
         # segment; LiveKit's end-of-turn model still decides when the turn as a whole is over.
         # The language is PINNED to the interview's: left to auto-detect, Scribe heard a short Hindi "haan, shuru karte hain" as
         # Russian in a live test. A switch (the candidate asks for Hindi) re-points it with retarget_scribe().
+        # (See scribe_language(): never auto-detect.)
         return lk_elevenlabs.STT(api_key=ELEVENLABS_API_KEY, model=ELEVENLABS_STT_MODEL, tag_audio_events=False,
-                                 language_code=scribe_language(language), keyterms=list(STT_KEYTERMS),
+                                 language_code=scribe_language(language),
+                                 keyterms=list(STT_KEYTERMS),
                                  server_vad={"vad_silence_threshold_secs": _float_env("STT_SILENCE_S", 0.6),
-                                             "vad_threshold": 0.5, "min_speech_duration_ms": 150,
+                                             # a little less trigger-happy than the default: room chatter is not the candidate
+                                             "vad_threshold": _float_env("STT_VAD_THRESHOLD", 0.65), "min_speech_duration_ms": int(_float_env("STT_MIN_SPEECH_MS", 250)),
                                              "min_silence_duration_ms": 400}), True
     if STT_PROVIDER == "elevenlabs":
         logger.warning("STT_PROVIDER=elevenlabs but ELEVENLABS_API_KEY is not set - using Groq Whisper")
@@ -260,15 +266,38 @@ def build_stt(language: str):
                        **stt_options_for(language, AUTO_LANGUAGE)), False
 
 
+def session_start_kwargs() -> dict:
+    """Extra AgentSession.start() arguments: background voice cancellation on the candidate's microphone, applied before speech
+    recognition and turn detection. Browser noise suppression only handles steady noise; BVC also removes other people talking
+    nearby. Never blocks an interview: if the plugin is missing or the setting is off, the session starts without it (and with
+    exactly the defaults it had before)."""
+    if NOISE_CANCELLATION in ("off", "false", "0", "no"):
+        return {}
+    try:
+        from livekit.plugins import noise_cancellation
+        processor = noise_cancellation.NC() if NOISE_CANCELLATION == "nc" else noise_cancellation.BVC()
+        return {"room_input_options": room_io.RoomInputOptions(noise_cancellation=processor)}
+    except Exception as err:       # plugin not installed / unsupported platform
+        logger.warning("noise cancellation unavailable (%s) - continuing without it", err)
+        return {}
+
+
 def scribe_language(language: str) -> str:
-    """The language code Scribe is pinned to for an interview language (Hinglish is transcribed as Hindi)."""
-    return elevenlabs_language(normalize_language(language))
+    """The language code Scribe is PINNED to. It is never left to detect: on short or accented Indian speech auto-detect wrote
+    Russian ("Хорошо, начнём.") for a Hindi "haan, shuru karte hain", which the candidate never said. Hindi/Hinglish and the other
+    Indian languages pin to themselves. English sessions pin to "hi" too (SCRIBE_ENGLISH_SESSION_LANGUAGE): Scribe in Hindi mode
+    writes Hindi in Devanagari AND keeps English words in English, so an English answer stays English and a Hindi answer stays
+    Hindi; pinned to "en" a Hindi answer came out as invented English."""
+    lang = normalize_language(language)
+    if lang == "en":
+        return os.getenv("SCRIBE_ENGLISH_SESSION_LANGUAGE", "hi")
+    return elevenlabs_language(lang)
 
 
 def retarget_scribe(engine, language: str) -> None:
     """Point a running Scribe recogniser (and its open streams) at another language without a new session."""
     code = scribe_language(language)
-    engine._opts.language_code = type(engine._opts.language_code)(code) if engine._opts.language_code else code
+    engine._opts.language_code = LanguageCode(code)
     for stream in list(getattr(engine, "_streams", ())):
         stream._language = code
         stream._reconnect_event.set()
@@ -547,7 +576,7 @@ async def entrypoint(ctx: JobContext):
             asyncio.get_running_loop().create_task(_replay())
 
         ctx.room.on("participant_connected", on_participant_connected)
-        await session.start(agent=interviewer, room=ctx.room)
+        await session.start(agent=interviewer, room=ctx.room, **session_start_kwargs())
         runner.record_tts_metadata_nowait({"voice": voice.as_dict(), "resumed": resumed})
 
         def on_data_received(packet):

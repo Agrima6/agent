@@ -42,6 +42,9 @@ LEADIN_LLM = os.getenv("LEADIN_LLM", "false").lower() in ("true", "1", "yes", "o
 STT_PROVIDER = os.getenv("STT_PROVIDER") or ("elevenlabs" if ELEVENLABS_API_KEY else "groq")
 STT_PROVIDER = STT_PROVIDER.lower()
 ELEVENLABS_STT_MODEL = os.getenv("ELEVENLABS_STT_MODEL", "scribe_v2_realtime")
+# Background voice cancellation (LiveKit Cloud): removes other people talking behind the candidate, not just steady noise.
+# "bvc" (default) | "nc" (plain noise cancellation) | "off".
+NOISE_CANCELLATION = os.getenv("NOISE_CANCELLATION", "bvc").lower()
 AUTO_LANGUAGE = os.getenv("AUTO_LANGUAGE", "true").lower() not in ("false", "0", "no", "off")
 DEFAULT_VOICE_PROVIDER = os.getenv("DEFAULT_VOICE_PROVIDER", "").lower()
 ELEVENLABS_VOICE_ID = os.getenv("ELEVENLABS_VOICE_ID", "")        # empty = the plugin's default voice
