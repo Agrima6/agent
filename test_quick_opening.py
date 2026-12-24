@@ -123,13 +123,25 @@ def test_scribe_is_configured_with_server_side_commit_and_whisper_stays_the_defa
     assert agent.build_stt("en")[1] is False          # no key: quietly Whisper, never a broken recogniser
 
 
-def test_scribe_is_pinned_to_the_interview_language_and_can_be_retargeted(monkeypatch):
-    """Live finding: auto-detect heard a short Hindi 'yes' as Russian."""
+def test_scribe_is_always_pinned_never_auto_detects(monkeypatch):
+    """Live findings: auto-detect wrote Russian for a short Hindi 'yes'; pinning English turned Hindi into invented English."""
     import agent
     monkeypatch.setattr(agent, "STT_PROVIDER", "elevenlabs")
     monkeypatch.setattr(agent, "ELEVENLABS_API_KEY", "k")
+    monkeypatch.delenv("SCRIBE_ENGLISH_SESSION_LANGUAGE", raising=False)
+    for session_language, code in (("en", "hi"), ("hi", "hi"), ("hinglish", "hi"), ("ta", "ta")):
+        engine, _ = agent.build_stt(session_language)
+        assert str(engine._opts.language_code) == code, session_language
     engine, _ = agent.build_stt("en")
-    assert str(engine._opts.language_code) == "en"
-    agent.retarget_scribe(engine, "hinglish")
-    assert str(engine._opts.language_code) == "hi"
-    assert str(agent.build_stt("hi")[0]._opts.language_code) == "hi"
+    agent.retarget_scribe(engine, "ta")
+    assert str(engine._opts.language_code) == "ta"
+
+
+def test_noise_cancellation_never_blocks_a_session(monkeypatch):
+    import sys, agent
+    monkeypatch.setattr(agent, "NOISE_CANCELLATION", "off")
+    assert agent.session_start_kwargs() == {}
+    monkeypatch.setattr(agent, "NOISE_CANCELLATION", "bvc")
+    assert agent.session_start_kwargs()["room_input_options"].noise_cancellation is not None
+    monkeypatch.setattr(agent, "NOISE_CANCELLATION", "off")
+    assert agent.session_start_kwargs() == {}
