@@ -163,14 +163,14 @@ async def test_a_slow_composer_falls_back_to_plain_wording_at_the_deadline(monke
 
 
 # ------------------------------------------------------------------ per-role models
-def test_role_model_defaults_split_the_judge_and_the_composer_on_groq(monkeypatch):
+def test_role_model_defaults_use_the_fast_model_for_the_judge_and_the_composer_on_groq(monkeypatch):
     import llm_provider
     monkeypatch.delenv("JUDGE_MODEL", raising=False)
     monkeypatch.delenv("COMPOSER_MODEL", raising=False)
     provider, _ = make_provider()
     llm_provider.set_provider(provider)
     try:
-        assert llm_provider.role_model("judge") is None                       # provider default (gpt-oss-120b)
+        assert llm_provider.role_model("judge") == "openai/gpt-oss-20b"       # measured faster with the same verdicts; JUDGE_MODEL overrides
         assert llm_provider.role_model("composer") == "openai/gpt-oss-20b"
         monkeypatch.setenv("COMPOSER_MODEL", "some/other-model")
         assert llm_provider.role_model("composer") == "some/other-model"

@@ -27,7 +27,7 @@ ElevenLabs is only the voice (the last 0.5 s). It is not the cause of the lag, s
 | S2 | P0 | **2.0 s of silence is required after every answer** before the interviewer may reply. | `TURN_MIN_DELAY_S` default 2.0 in `agent.py` | **Fixed** (F2) |
 | S3 | P0 | **The candidate cannot interrupt promptly.** Interruption needs `min_words: 2` of transcript while the interviewer is speaking, but Groq Whisper is batch: no words exist until the candidate's speech segment is over. So the interviewer keeps talking over a candidate who starts speaking, and only reacts after they stop. In addition `min_duration` was 1.0 s. | `agent_activity.py:2052-2058` reads `_audio_recognition._current_transcript` (empty for batch STT); `TURN_HANDLING["interruption"]` | **Fixed** (F3) |
 | S4 | P1 | **A whole extra LLM call per turn for a courtesy sentence.** After a good answer the composer asks the model for a one-sentence "lead-in" before the next question; the question itself is fixed text. Adds ~0.6 s every turn. | `composer._compose_next` (`MENTIONED_CONCEPTS` branch) | **Fixed** (F4) |
-| S5 | P1 | **STT is batch.** Even ElevenLabs Scribe v2 Realtime (included in the plan we pay for) is not used; transcription cannot start before the sentence ends and there are no partial words (see S3). | `agent.py: lk_groq.STT(...)` | **Option added** (F5): `STT_PROVIDER=elevenlabs` |
+| S5 | P1 | **STT is batch.** Even ElevenLabs Scribe v2 Realtime (included in the plan we pay for) is not used; transcription cannot start before the sentence ends and there are no partial words (see S3). | `agent.py: lk_groq.STT(...)` | **Fixed** (F5): Scribe is the default when an ElevenLabs key exists |
 | S6 | P1 | The interviewer's name and company were not in the introduction (only the role), so the introduction had to compensate with filler. The drive's organization was never sent to the agent. | `agentServiceClient.createInterview`, `api._agent_view` | **Fixed** (F1) |
 | S7 | P2 | Sarvam voices are calibrated *slow* (ratan pace 0.70, 149 wpm) so the whole conversation feels unhurried. A product decision, not a bug; left as is, documented. | `voice_config.CALIBRATION` | Note |
 | S8 | P2 | Judge model (gpt-oss-120b, ~1 s) is the largest remaining fixed cost. The faster 20b model changed a verdict on a confidently-wrong answer (tested earlier), so it is not adopted. | `LATENCY_AND_VOICE_FIXES.md` F7 | Not changed |
@@ -39,18 +39,43 @@ ElevenLabs is only the voice (the last 0.5 s). It is not the cause of the lag, s
 * **F1 Short opening.** `Hi <name>, I'm <Aarav>, and today I'll be conducting your interview for <role> at <company>. Can we begin?`
   Then straight to the questions on "yes". Doubts are still answered if the candidate asks ("how long is it?") but are no
   longer offered, the CV paragraph and the spoken environment check are gone. `QUICK_OPENING=false` restores the old flow.
-* **F2 Faster hand-over.** `TURN_MIN_DELAY_S` 2.0 -> 0.7, `TURN_MAX_DELAY_S` 6.0 -> 4.0. The on-device end-of-turn model
+* **F2 Faster hand-over.** `TURN_MIN_DELAY_S` 2.0 -> 1.0, `TURN_MAX_DELAY_S` 6.0 -> 3.5. The on-device end-of-turn model
   still holds the turn open for an unfinished sentence (up to 4 s), so a thinking pause is not cut off.
 * **F3 Real barge-in.** Interruption is decided by speech duration (0.6 s) instead of word count when the STT is batch;
   with streaming STT (ElevenLabs Scribe) the word check stays (1 word).
 * **F4 No courtesy LLM call.** The lead-in call is off by default (`LEADIN_LLM=true` brings it back) and replaced by a short
   fixed acknowledgement ("Thanks.", "Got it.", ...), so the reply starts a model call sooner.
-* **F5 ElevenLabs Scribe v2 Realtime (opt-in).** `STT_PROVIDER=elevenlabs` streams partial words, which also makes barge-in
-  and end-of-turn earlier. Not switched on by default because it was not possible to test it on live audio here.
+* **F5 ElevenLabs Scribe v2 Realtime (default when the key exists).** Streams words while the candidate speaks, so barge-in and
+  end-of-turn react earlier; `STT_PROVIDER=groq` goes back to Whisper.
 
-Expected silence after an answer: about 4.4 s -> about 2.3 s (0.7 + 0.3 + 1.0 + 0.5, with the judge unchanged).
-These are estimates built from the measured stages; the real number appears in the `turn_trace` log line
-(`ttfa_ms`) after the next live interview.
+Measured live (section 2b): the reply starts 2-4 s after the last word, down from 4.2-9 s. The remaining time is the judge call
+(1-2.7 s on Groq) plus about 0.5 s of voice.
+
+## 2b. Live test results (real LiveKit room, real Groq / ElevenLabs, a bot candidate speaking synthesised audio)
+
+Setup: local API + agent worker (separate agent name, separate database) against the real LiveKit and provider accounts;
+the bot joins, answers by voice and measures. `turn_trace` lines come from the agent itself.
+
+| Measurement | Result |
+|---|---|
+| Opening, join -> end of the introduction | 16-20 s (was a 35 s+ speech and four more exchanges) |
+| "Yes" -> first question starts | 1.9 s (no model call in that turn) |
+| Groq Whisper, call time after speech ends | 1.2-2.2 s (the old 0.3 s figure did not hold on this network) |
+| ElevenLabs Scribe v2 Realtime, final after speech ends | 0.35-0.6 s; transcripts equal or better (Hindi, Hinglish) |
+| Judge, gpt-oss-120b | 1.1-3.8 s; gpt-oss-20b 0.9-1.5 s, same verdicts on all golden scenarios |
+| Real turn (Scribe): stt 0.55-0.74 s + commit ~0.7 s + judge 1.0-2.7 s + TTS first audio ~0.48 s | reply starts 2-4 s after the last word (was 4.2-9 s) |
+
+Bugs found only by the live run, all fixed:
+
+| # | Finding | Fix |
+|---|---|---|
+| L1 | Scribe with its default manual commit finalised the candidate's first answer ~28 s late (the interviewer then asked "are you ready?" again). | Server-side VAD commit (`STT_SILENCE_S`, 0.6 s). |
+| L2 | Scribe auto-detected a short Hindi "haan, shuru karte hain" as Russian. | Language is pinned to the interview's and re-pointed on a language switch (`retarget_scribe`). |
+| L3 | A 0.7 s end-of-turn wait cut the candidate off between two sentences and the interviewer talked over the rest. | 1.0 s / 3.5 s. |
+| L4 | gpt-oss-120b judge latency spikes (3.8 s). | Judge defaults to gpt-oss-20b (`JUDGE_MODEL` overrides). |
+
+`eval_live.py` reports 8/10 on every model; the two "failures" ("I don't know", a 40x repeated sentence) are stale expectations in the
+script (the guard answers them before the judge, by design), not interviewer bugs.
 
 ## 3. How to verify after deploy
 

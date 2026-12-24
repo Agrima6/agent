@@ -77,10 +77,10 @@ def _float_env(name: str, default: float) -> float:
 # Both are adjustable per deployment: TURN_MIN_DELAY_S / TURN_MAX_DELAY_S. Lower them for snappier replies, raise them
 # for slower, more reflective speakers. The candidate can always end their answer at once with "Done speaking".
 USER_AWAY_TIMEOUT_S = _float_env("USER_AWAY_TIMEOUT_S", 25.0)
-# 0.7 s / 4.0 s: the reply starts about a second and a half sooner than the old 2.0 s / 6.0 s, and the on-device end-of-turn model
+# 1.0 s / 3.5 s (live test: 0.7 s cut a candidate off between two sentences): the reply starts a second sooner than the old 2.0 s / 6.0 s, and the on-device end-of-turn model
 # still keeps the turn open (up to max_delay) when the sentence is clearly unfinished, so a thinking pause is not cut off.
-TURN_MIN_DELAY_S = _float_env("TURN_MIN_DELAY_S", 0.7)
-TURN_MAX_DELAY_S = _float_env("TURN_MAX_DELAY_S", 4.0)
+TURN_MIN_DELAY_S = _float_env("TURN_MIN_DELAY_S", 1.0)
+TURN_MAX_DELAY_S = _float_env("TURN_MAX_DELAY_S", 3.5)
 
 TURN_HANDLING = {
     "endpointing": {"min_delay": TURN_MIN_DELAY_S, "max_delay": max(TURN_MAX_DELAY_S, TURN_MIN_DELAY_S)},
@@ -244,12 +244,34 @@ def build_stt(language: str):
     Realtime (STT_PROVIDER=elevenlabs) streams partial words, so barge-in and end-of-turn can react while the candidate is
     still talking. Without an ElevenLabs key the choice quietly stays on Whisper."""
     if STT_PROVIDER == "elevenlabs" and ELEVENLABS_API_KEY:
+        # Scribe must close each segment ITSELF (server VAD). With its default "manual" commit nothing is finalised until
+        # the client flushes, and in a live test the candidate's "yes" was transcribed ~28 s late. 0.6 s of silence ends a
+        # segment; LiveKit's end-of-turn model still decides when the turn as a whole is over.
+        # The language is PINNED to the interview's: left to auto-detect, Scribe heard a short Hindi "haan, shuru karte hain" as
+        # Russian in a live test. A switch (the candidate asks for Hindi) re-points it with retarget_scribe().
         return lk_elevenlabs.STT(api_key=ELEVENLABS_API_KEY, model=ELEVENLABS_STT_MODEL, tag_audio_events=False,
-                                 keyterms=list(STT_KEYTERMS)), True
+                                 language_code=scribe_language(language), keyterms=list(STT_KEYTERMS),
+                                 server_vad={"vad_silence_threshold_secs": _float_env("STT_SILENCE_S", 0.6),
+                                             "vad_threshold": 0.5, "min_speech_duration_ms": 150,
+                                             "min_silence_duration_ms": 400}), True
     if STT_PROVIDER == "elevenlabs":
         logger.warning("STT_PROVIDER=elevenlabs but ELEVENLABS_API_KEY is not set - using Groq Whisper")
     return lk_groq.STT(model="whisper-large-v3-turbo", api_key=GROQ_API_KEY, prompt=STT_VOCABULARY_HINT,
                        **stt_options_for(language, AUTO_LANGUAGE)), False
+
+
+def scribe_language(language: str) -> str:
+    """The language code Scribe is pinned to for an interview language (Hinglish is transcribed as Hindi)."""
+    return elevenlabs_language(normalize_language(language))
+
+
+def retarget_scribe(engine, language: str) -> None:
+    """Point a running Scribe recogniser (and its open streams) at another language without a new session."""
+    code = scribe_language(language)
+    engine._opts.language_code = type(engine._opts.language_code)(code) if engine._opts.language_code else code
+    for stream in list(getattr(engine, "_streams", ())):
+        stream._language = code
+        stream._reconnect_event.set()
 
 
 # Words Scribe should spell correctly (it takes a list, Whisper takes a prompt sentence).
@@ -404,7 +426,9 @@ async def entrypoint(ctx: JobContext):
             SPEAKS (voice), for the rest of this session. Writing and what is saved are handled by the conductor."""
             nonlocal current_voice
             cfg = LANGUAGE_CONFIGS[normalize_language(new_language)]
-            if not streaming_stt:     # Scribe detects the language itself; only Whisper is told which one to expect
+            if streaming_stt:
+                retarget_scribe(stt_engine, new_language)
+            else:
                 stt_engine.update_options(**stt_options_for(normalize_language(new_language), AUTO_LANGUAGE))
             current_voice = resolve_voice(new_language, voice_prefs.get("gender"), voice_prefs.get("speaker"),
                                           voice_prefs.get("pace"), provider=voice_provider)

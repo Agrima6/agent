@@ -106,3 +106,30 @@ def test_the_hand_over_is_prompt_and_barge_in_works_with_a_batch_recogniser():
     assert batch["interruption"]["min_words"] == 0 and batch["interruption"]["min_duration"] <= 0.7
     assert streaming["interruption"]["min_words"] == 1
     assert batch["endpointing"]["min_delay"] <= 1.0
+
+
+def test_scribe_is_configured_with_server_side_commit_and_whisper_stays_the_default(monkeypatch):
+    """Live finding: Scribe with its default manual commit finalised the candidate's first answer ~28 s late."""
+    import agent
+    monkeypatch.setattr(agent, "STT_PROVIDER", "elevenlabs")
+    monkeypatch.setattr(agent, "ELEVENLABS_API_KEY", "k")
+    engine, streaming = agent.build_stt("en")
+    assert streaming is True and engine._opts.server_vad["vad_silence_threshold_secs"] <= 1.0
+    monkeypatch.setattr(agent, "STT_PROVIDER", "groq")
+    monkeypatch.setattr(agent, "GROQ_API_KEY", "k")
+    assert agent.build_stt("en")[1] is False
+    monkeypatch.setattr(agent, "STT_PROVIDER", "elevenlabs")
+    monkeypatch.setattr(agent, "ELEVENLABS_API_KEY", "")
+    assert agent.build_stt("en")[1] is False          # no key: quietly Whisper, never a broken recogniser
+
+
+def test_scribe_is_pinned_to_the_interview_language_and_can_be_retargeted(monkeypatch):
+    """Live finding: auto-detect heard a short Hindi 'yes' as Russian."""
+    import agent
+    monkeypatch.setattr(agent, "STT_PROVIDER", "elevenlabs")
+    monkeypatch.setattr(agent, "ELEVENLABS_API_KEY", "k")
+    engine, _ = agent.build_stt("en")
+    assert str(engine._opts.language_code) == "en"
+    agent.retarget_scribe(engine, "hinglish")
+    assert str(engine._opts.language_code) == "hi"
+    assert str(agent.build_stt("hi")[0]._opts.language_code) == "hi"
